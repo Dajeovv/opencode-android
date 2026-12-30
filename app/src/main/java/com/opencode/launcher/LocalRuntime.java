@@ -283,7 +283,7 @@ public final class LocalRuntime {
         copyIfNeeded(new File(nd, "libstdcxx.so"), new File(lib, "libstdc++.so.6"));
         copyIfNeeded(new File(nd, "libgcc_s.so"), new File(lib, "libgcc_s.so.1"));
 
-        int proxyPort = LocalNetworkProxy.start();
+        int proxyPort = LocalNetworkProxy.start(app);
         // OPENCODE_CONFIG/OPENCODE_CONFIG_CONTENT se ignoran en "serve"
         // 1.19.x; OPENCODE_CONFIG_DIR si se mezcla (y al final, sin pisar
         // claves nuestras si el usuario ya tiene las suyas).

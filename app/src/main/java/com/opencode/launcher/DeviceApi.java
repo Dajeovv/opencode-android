@@ -131,6 +131,11 @@ public final class DeviceApi {
                     WarpClient.setEnabled(ctx, true);
                     WarpClient.rotateAsync(ctx, WARP_LOG);
                     return new JSONObject().put("ok", true).toString();
+                case "warp-reset":
+                    WarpClient.init(ctx);
+                    WarpClient.setEnabled(ctx, true);
+                    WarpClient.resetAsync(ctx, WARP_LOG);
+                    return new JSONObject().put("ok", true).toString();
                 default:
                     return null;
             }

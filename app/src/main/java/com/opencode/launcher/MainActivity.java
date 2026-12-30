@@ -3770,6 +3770,8 @@ public class MainActivity extends AppCompatActivity {
                 .setIcon(android.R.drawable.ic_menu_compass);
         menu.getMenu().add(0, 15, 6, T("Cambiar IP de WARP", "Change WARP IP"))
                 .setIcon(android.R.drawable.ic_menu_mylocation);
+        menu.getMenu().add(0, 16, 6, T("Resetear identidad WARP", "Reset WARP identity"))
+                .setIcon(android.R.drawable.ic_menu_revert);
         menu.getMenu().add(0, 17, 6, T("Elegir versin de OpenCode",
                 "Choose OpenCode version"))
                 .setIcon(android.R.drawable.ic_menu_sort_by_size);
@@ -3838,6 +3840,22 @@ public class MainActivity extends AppCompatActivity {
                 WarpClient.setEnabled(this, true);
                 toastWarp(T("Cambiando la IP de WARP", "Changing WARP IP"));
                 WarpClient.rotateAsync(this, this::warpDone);
+                return true;
+            }
+            if (id == 16) {
+                if (!serverOpen || !WarpClient.enabled(this)) {
+                    toastWarp(T("Arranca el servidor y activa WARP para resetear la identidad.",
+                            "Start the server and enable WARP before resetting identity."));
+                    return true;
+                }
+                if (WarpClient.busy()) {
+                    toastWarp(T("WARP est ocupado; espera un momento.",
+                            "WARP is busy; wait a moment."));
+                    return true;
+                }
+                WarpClient.setEnabled(this, true);
+                toastWarp(T("Reseteando identidad WARP...", "Resetting WARP identity..."));
+                WarpClient.resetAsync(this, this::warpDone);
                 return true;
             }
             if (id == 17) {

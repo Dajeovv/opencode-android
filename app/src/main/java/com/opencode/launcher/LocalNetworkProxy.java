@@ -47,11 +47,20 @@ public final class LocalNetworkProxy {
      */
     private static volatile int warpPort;
 
+    /** Contexto de la app para iniciar reset WARP automático. */
+    private static Context appContext;
+
+    /** Detección automática de límites del proveedor (402, 429, quota).
+     *  Cuando se detecta, resetear identidad WARP para obtener nueva IP. */
+    private static volatile long lastProviderLimitReset = 0;
+    private static final long PROVIDER_RESET_COOLDOWN_MS = 30_000; // 30s entre resets
+
     private LocalNetworkProxy() {
     }
 
     /** Arranca en 127.0.0.1 con un puerto libre y devuelve ese puerto. */
-    public static int start() throws IOException {
+    public static int start(Context ctx) throws IOException {
+        appContext = ctx.getApplicationContext();
         synchronized (LOCK) {
             if (running && server != null && !server.isClosed()) {
                 return port;
@@ -215,7 +224,7 @@ public final class LocalNetworkProxy {
                 upstream.setSoTimeout(0);
                 final Socket up = upstream;
                 startPipe(client, up, "oc-proxy-c2s");
-                pipe(up.getInputStream(), out);
+                pipe(up.getInputStream(), out, host);
                 return;
             }
 
@@ -276,7 +285,7 @@ public final class LocalNetworkProxy {
             upstream.setSoTimeout(0);
             final Socket up = upstream;
             startPipe(client, up, "oc-proxy-c2s");
-            pipe(up.getInputStream(), client.getOutputStream());
+            pipe(up.getInputStream(), client.getOutputStream(), host);
         } catch (Exception e) {
             Log.d(TAG, "proxy conexion: " + e.getMessage());
         } finally {
@@ -365,14 +374,115 @@ public final class LocalNetworkProxy {
     }
 
     private static void pipe(InputStream in, OutputStream out) {
+        pipe(in, out, null);
+    }
+
+    /** Pipe con detección opcional de límites de proveedor en respuestas de opencode.ai. */
+    private static void pipe(InputStream in, OutputStream out, String host) {
         byte[] buf = new byte[16 * 1024];
+        boolean checkProvider = host != null && tunnelWarp(host);
+        ProviderLimitDetector detector = checkProvider ? new ProviderLimitDetector() : null;
         try {
             int n;
             while ((n = in.read(buf)) != -1) {
                 out.write(buf, 0, n);
                 out.flush();
+                if (detector != null) {
+                    detector.feed(buf, 0, n);
+                }
+            }
+            if (detector != null) {
+                detector.end();
             }
         } catch (IOException ignored) {
+        }
+    }
+
+    /** Detecta HTTP 402/429 y mensajes de quota/rate limit en respuestas de opencode.ai. */
+    private static final class ProviderLimitDetector {
+        private final StringBuilder buffer = new StringBuilder(8192);
+        private boolean headersDone = false;
+        private int statusCode = -1;
+        private boolean triggered = false;
+
+        void feed(byte[] data, int off, int len) {
+            if (triggered) return;
+            buffer.append(new String(data, off, len, StandardCharsets.US_ASCII));
+            process();
+        }
+
+        void end() {
+            if (!triggered) process();
+        }
+
+        private void process() {
+            String text = buffer.toString();
+            if (!headersDone) {
+                int endHeaders = text.indexOf("\r\n\r\n");
+                if (endHeaders >= 0) {
+                    headersDone = true;
+                    String head = text.substring(0, endHeaders);
+                    statusCode = parseStatusCode(head);
+                    buffer.delete(0, endHeaders + 4);
+                } else if (buffer.length() > 4096) {
+                    buffer.setLength(0); // headers demasiado grandes, descartar
+                }
+                return;
+            }
+            // Ya pasamos headers: si el código indica límite, disparar
+            if (isProviderLimit(statusCode)) {
+                triggerReset();
+            }
+            // También buscar en cuerpo mensajes de quota/rate limit
+            String body = buffer.toString().toLowerCase(Locale.ROOT);
+            if (body.contains("quota exceeded") || body.contains("rate limit")
+                    || body.contains("usage limit") || body.contains("402 payment required")
+                    || body.contains("429 too many requests")) {
+                triggerReset();
+            }
+            // Mantener solo lo último para no crecer indefinidamente
+            if (buffer.length() > 8192) buffer.delete(0, buffer.length() - 4096);
+        }
+
+        private int parseStatusCode(String head) {
+            try {
+                String[] lines = head.split("\r?\n");
+                if (lines.length > 0) {
+                    String[] parts = lines[0].split("\\s+");
+                    if (parts.length >= 2) return Integer.parseInt(parts[1]);
+                }
+            } catch (Exception ignored) {}
+            return -1;
+        }
+
+        private boolean isProviderLimit(int code) {
+            return code == 402 || code == 429 || code == 403; // 403 a veces con quota
+        }
+
+        private void triggerReset() {
+            if (triggered) return;
+            long now = System.currentTimeMillis();
+            if (now - lastProviderLimitReset < PROVIDER_RESET_COOLDOWN_MS) {
+                Log.i(TAG, "provider limit detectado pero en cooldown, saltando reset");
+                return;
+            }
+            triggered = true;
+            lastProviderLimitReset = now;
+            Log.i(TAG, "¡Límite de proveedor detectado (HTTP " + statusCode + ")! Reseteando identidad WARP...");
+            // Disparar reset en hilo separado para no bloquear el pipe
+            final Context ctx = appContext;
+            new Thread(() -> {
+                try {
+                    if (ctx != null && WarpClient.enabled(ctx) && WarpClient.running()) {
+                        WarpClient.resetAsync(ctx, (ok, msg, before, after) -> {
+                            Log.i(TAG, "reset WARP automático: " + (ok ? "OK" : "FALLO") + " - " + msg
+                                    + (before != null ? " (" + before + " -> " + after + ")" : ""));
+                        });
+                    }
+                } catch (Exception e) {
+                    Log.w(TAG, "error en reset WARP automático: " + e);
+                }
+            }, "warp-auto-reset").start();
         }
     }
 
