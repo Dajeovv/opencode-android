@@ -238,6 +238,33 @@ public final class WarpClient {
         }, "warp-stop").start();
     }
 
+    /** Resetea la identidad WARP por completo: borra la identidad guardada,
+     *  para el tunel actual y arranca uno nuevo con registro fresco.
+     *  A diferencia de rotateAsync, esto NO conserva el tunel anterior. */
+    public static void resetAsync(Context ctx, Callback cb) {
+        init(ctx);
+        new Thread(() -> {
+            synchronized (LOCK) {
+                String before = running() ? egressIp() : lastEgress;
+                try {
+                    stopBlocking();
+                    deleteIdentity();
+                    startBlocking();
+                    String after = egressIp();
+                    if (after != null) lastEgress = after;
+                    notifyDone(cb, true, msg("WARP reseteado", "WARP reset"), before, after);
+                } catch (Throwable t) {
+                    lastError = String.valueOf(t.getMessage());
+                    state = "error";
+                    Log.w(TAG, "reset", t);
+                    notifyDone(cb, false,
+                            msg("No se pudo resetear WARP: ", "Could not reset WARP: ") + t.getMessage(),
+                            before, null);
+                }
+            }
+        }, "warp-reset").start();
+    }
+
     // ------------------------------------------------------------ ciclo de vida
 
     private static void startBlocking() throws Exception {
