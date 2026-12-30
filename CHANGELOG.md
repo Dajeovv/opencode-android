@@ -9,6 +9,7 @@ adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- **Automatic WARP rotation.** When WARP is active, the app now rotates its Cloudflare WARP identity on provider limit errors (usage/rate limit) and after context compaction.
 - Community health files: CONTRIBUTING, CODE_OF_CONDUCT, SECURITY and AUTHORSHIP.
 - GitHub templates (issue forms, PR template, Dependabot) and a CI workflow that builds the debug APK.
 

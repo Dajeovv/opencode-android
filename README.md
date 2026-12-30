@@ -67,7 +67,7 @@ Both editions use the same release signing key, so future updates install over t
 - **Phone access.** Battery, clipboard, sensors, Wi-Fi, brightness, volume, toasts, and vibration through `termux-*` commands.
 - **Share to opencode.** Send text or files from any app, review the preview, choose a new or existing conversation, and add an optional instruction.
 - **Integrated terminal.** A real interactive shell inside the app: pkg, apt, git, python and more, with touch scrolling.
-- **Optional WARP.** Route opencode.ai traffic through Cloudflare WARP, toggle it from the controls menu.
+- **Optional WARP.** Route opencode.ai traffic through Cloudflare WARP, toggle it from the controls menu. When WARP is active, it rotates automatically on provider usage/rate limits and after context compaction.
 - **Self-updating within its channel.** opencode and the app update from GitHub Releases; opencode updates verify the checksum and roll back if the new binary does not start.
 - **Optional root.** If the phone is rooted, the app can request `su` for commands that need it. Root is not required.
 
