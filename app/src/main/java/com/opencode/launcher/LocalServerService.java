@@ -39,6 +39,7 @@ public class LocalServerService extends Service {
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         if (intent != null && ACTION_STOP.equals(intent.getAction())) {
+            stopPrefixFixup();
             AgentEventWatcher.stop();
             LocalRuntime.stop();
             ToolboxServer.stop();
@@ -60,13 +61,15 @@ public class LocalServerService extends Service {
             }
         }
         ToolboxServer.start(this);
-        LocalToolbox.refreshShim(this);
         startForeground(NID, notification());
         // El arranque nativo hace health checks HTTP: nunca en el hilo
         // principal (NetworkOnMainThreadException). El servicio ya es
         // foreground, asi que puede esperar en segundo plano.
         new Thread(() -> {
             try {
+                // Los shims se reescriben en segundo plano (antes bloqueaban
+                // el hilo principal del servicio en cada arranque).
+                LocalToolbox.refreshShim(getApplicationContext());
                 // La caja de herramientas se instala en segundo plano: no se
                 // espera a que termine para arrancar el runtime. Cuando acabe,
                 // ToolboxService reinicia el servidor con el PATH nuevo.
@@ -112,7 +115,19 @@ public class LocalServerService extends Service {
         // etc/apt: mirar solo la raiz del prefijo no detectaba instalaciones.
         // Se salta mientras el instalador trabaja para no competir por los
         // mismos ficheros; al terminar, LocalToolbox ya refresca una vez.
-        new Thread(() -> {
+        startPrefixFixup(getApplicationContext());
+
+        return START_STICKY;
+    }
+
+    private static Thread fixupThread;
+
+    /** Un solo vigilante por proceso: onStartCommand se repite en cada
+     *  arranque y antes dejaba un hilo mas por llamada. */
+    private static synchronized void startPrefixFixup(Context app) {
+        Thread prev = fixupThread;
+        if (prev != null && prev.isAlive() && !prev.isInterrupted()) return;
+        Thread t = new Thread(() -> {
             String lastSig = "";
             while (!Thread.currentThread().isInterrupted()) {
                 try {
@@ -123,23 +138,34 @@ public class LocalServerService extends Service {
                 }
                 try {
                     if (ToolboxService.isRunning()) continue;
-                    java.io.File pref = LocalToolbox.prefix(getApplicationContext());
+                    java.io.File pref = LocalToolbox.prefix(app);
                     String sig = LocalToolbox.prefixSignature(pref);
                     if (!sig.equals(lastSig)) {
                         lastSig = sig;
                         LocalToolbox.fixupPrefix(pref);
-                        CommandResolver.refresh(getApplicationContext());
+                        CommandResolver.refresh(app);
+                        // El refresco reescribe envoltorios en bin/: leer la
+                        // firma despues evita regenerar en bucle.
+                        lastSig = LocalToolbox.prefixSignature(pref);
                     }
                 } catch (Exception ignored) {
                 }
             }
-        }, "prefix-fixup").start();
+        }, "prefix-fixup");
+        t.setDaemon(true);
+        fixupThread = t;
+        t.start();
+    }
 
-        return START_STICKY;
+    private static synchronized void stopPrefixFixup() {
+        Thread t = fixupThread;
+        fixupThread = null;
+        if (t != null) t.interrupt();
     }
 
     @Override
     public void onDestroy() {
+        stopPrefixFixup();
         AgentEventWatcher.stop();
         LocalRuntime.stop();
         ToolboxServer.stop();

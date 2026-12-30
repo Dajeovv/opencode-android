@@ -204,6 +204,22 @@ public final class CommandResolver {
     }
 
     private static void write(File file, String body) throws IOException {
+        // Si el contenido ya coincide no se toca el fichero: reescribirlo
+        // cambia el mtime de bin/ y vuelve a disparar el bucle de refresco.
+        byte[] data = body.getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        if (file.isFile() && file.length() == data.length) {
+            try {
+                if (java.util.Arrays.equals(data,
+                        java.nio.file.Files.readAllBytes(file.toPath()))) {
+                    //noinspection ResultOfMethodCallIgnored
+                    file.setExecutable(true, true);
+                    //noinspection ResultOfMethodCallIgnored
+                    file.setReadable(true, false);
+                    return;
+                }
+            } catch (IOException ignored) {
+            }
+        }
         // Escritura atomica: el shell del agente puede estar leyendo oc-shell
         // o el env mientras se regeneran. Un rename entrega siempre una
         // version completa, nunca un script a medias.
