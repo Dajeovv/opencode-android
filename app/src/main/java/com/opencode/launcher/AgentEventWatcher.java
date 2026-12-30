@@ -18,6 +18,7 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -32,8 +33,10 @@ final class AgentEventWatcher {
     private static final String TAG = "OpenCodeAgent";
     private static final String CHANNEL = "oc-agent";
     private static final int BASE_ID = 3100;
+    private static final long WARP_ROTATE_COOLDOWN_MS = 20_000L;
 
     private static final Object LOCK = new Object();
+    private static final Object WARP_LOCK = new Object();
     private static final Map<String, String> lastUser = new ConcurrentHashMap<>();
     private static final Map<String, String> lastReply = new ConcurrentHashMap<>();
     private static Context app;
@@ -44,6 +47,7 @@ final class AgentEventWatcher {
     private static volatile HttpURLConnection connection;
     private static volatile int generation;
     private static Thread thread;
+    private static long lastWarpRotateAt;
 
     private AgentEventWatcher() {
     }
@@ -149,6 +153,15 @@ final class AgentEventWatcher {
             String type = event.optString("type", "");
             JSONObject data = event.optJSONObject("data");
             if (data == null) return;
+
+            // Rota WARP al terminar/fallar una compactacion y cuando el
+            // proveedor devuelve un error de limite (cuota/rate-limit).
+            if ("session.compaction.ended".equals(type)
+                    || "session.compaction.failed".equals(type)) {
+                autoRotateWarp(type);
+            } else if (isLimitEvent(type, data)) {
+                autoRotateWarp(type);
+            }
             String sessionId = data.optString("sessionID", "");
             if (sessionId.isEmpty()) return;
 
@@ -180,6 +193,57 @@ final class AgentEventWatcher {
         } catch (Exception e) {
             Log.d(TAG, "evento SSE: " + e);
         }
+    }
+
+    private static boolean isLimitEvent(String type, JSONObject data) {
+        if (!"session.retry.scheduled".equals(type)
+                && !"session.execution.failed".equals(type)
+                && !"session.step.failed".equals(type)
+                && !"session.error".equals(type)) {
+            return false;
+        }
+        JSONObject error = data.optJSONObject("error");
+        if (error == null) return false;
+        String errorType = error.optString("type", "").toLowerCase(Locale.US);
+        if (errorType.contains("limit") || errorType.contains("quota")
+                || errorType.contains("rate-limit") || errorType.contains("ratelimit")
+                || "provider.go-active".equals(errorType)) {
+            return true;
+        }
+        int status = error.optInt("status", 0);
+        if (status == 429 || status == 402) return true;
+        String text = error.optString("message", "") + " " + error.optString("body", "");
+        JSONObject response = error.optJSONObject("response");
+        if (response != null) text += " " + response.optString("body", "");
+        text = text.toLowerCase(Locale.US);
+        return text.contains("rate limit") || text.contains("rate-limit")
+                || text.contains("usage limit") || text.contains("limit reached")
+                || text.contains("quota") || text.contains("too many requests")
+                || text.contains("freeusagelimiterror") || text.contains("gousagelimiterror")
+                || text.contains("budgetlimiterror") || text.contains("freelimitgoactiveerror")
+                || text.contains("insufficient_quota");
+    }
+
+    private static void autoRotateWarp(String reason) {
+        Context ctx = app;
+        if (ctx == null || !WarpClient.enabled(ctx)) return;
+        long now = System.currentTimeMillis();
+        synchronized (WARP_LOCK) {
+            if (WarpClient.busy()) {
+                Log.d(TAG, "WARP ocupado; no se rota: " + reason);
+                return;
+            }
+            if (now - lastWarpRotateAt < WARP_ROTATE_COOLDOWN_MS) {
+                Log.d(TAG, "WARP rotado hace poco; se omite: " + reason);
+                return;
+            }
+            lastWarpRotateAt = now;
+        }
+        Log.i("OpenCodeWarp", "rotacion automatica: " + reason);
+        WarpClient.rotateAsync(ctx, (ok, message, before, after) ->
+                Log.i("OpenCodeWarp", "rotacion automatica "
+                        + (ok ? "OK: " : "FALLO: ") + message
+                        + (before != null ? " (" + before + " -> " + after + ")" : "")));
     }
 
     /** Texto de una linea y recortado, para que quepa en el aviso. */
