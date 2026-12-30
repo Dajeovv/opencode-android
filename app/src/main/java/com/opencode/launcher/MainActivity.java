@@ -149,7 +149,12 @@ public class MainActivity extends AppCompatActivity {
     private int fabRestoreTries = 0;
     private View splash;
     private android.widget.TextView txtStatusChip;
-    private final Handler chipHandler = new Handler(Looper.getMainLooper());
+    /** Single UI handler for all delayed/periodic work (replaces chipHandler, progressHandler, splashHandler). */
+    private final Handler uiHandler = new Handler(Looper.getMainLooper());
+    /** Max lines kept in the log TextView to avoid unbounded memory/rendering growth. */
+    private static final int MAX_LOG_LINES = 500;
+    /** Debounce flag for refreshActionButtons to coalesce rapid calls. */
+    private boolean refreshActionButtonsPending = false;
     private TextView splashStatus;
     private android.widget.FrameLayout splashProgressContainer;
     private View splashProgressFill;
@@ -232,7 +237,6 @@ public class MainActivity extends AppCompatActivity {
     /** Desbloqueo ya pasado en esta vida de la app (el bloqueo se pide una vez). */
     private boolean unlockedRun = false;
     private Runnable pendingUnlock;
-    private final Handler progressHandler = new Handler(Looper.getMainLooper());
     private Runnable progressTick;
     private boolean updating = false;
     private long updateStart = 0;
@@ -270,6 +274,9 @@ public class MainActivity extends AppCompatActivity {
         setContentView(R.layout.activity_main);
 
         web = findViewById(R.id.webView);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.HONEYCOMB) {
+            web.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+        }
         boxContent = findViewById(R.id.boxContent);
         cardWeb = findViewById(R.id.cardWeb);
         // El teclado no redimensiona la ventana (edge-to-edge), asi que el
@@ -392,12 +399,11 @@ public class MainActivity extends AppCompatActivity {
         findViewById(R.id.splashTitle).setAlpha(0f);
         findViewById(R.id.splashTitle).animate().alpha(1f).setStartDelay(120)
                 .setDuration(350).start();
-        Handler splashHandler = new Handler(Looper.getMainLooper());
         if (LocalRuntime.available(this)) {
             // Runtime local: el splash (logo + cargando) aguanta hasta que el
             // chat este dentro. Si el servidor no llega, se queda en el splash
             // con Reintentar y reintentos automaticos (nunca el panel).
-            splashHandler.postDelayed(() -> {
+            uiHandler.postDelayed(() -> {
                 if (!splashDone && !serverOpen) {
                     startupFailed(T("El agente no respondio. Seguimos intentando...",
                             "The agent did not answer. Still trying..."));
@@ -405,11 +411,11 @@ public class MainActivity extends AppCompatActivity {
             }, 120000);
         } else {
             // Sin servidor: entra al panel con animacion (no se queda colgado).
-            splashHandler.postDelayed(() -> {
+            uiHandler.postDelayed(() -> {
                 if (!splashDone && web.getUrl() == null) hideSplash();
             }, 2500);
             // Seguridad: nunca dejar el splash clavado.
-            splashHandler.postDelayed(() -> {
+            uiHandler.postDelayed(() -> {
                 if (!splashDone) hideSplash();
             }, 9000);
         }
@@ -2368,8 +2374,8 @@ public class MainActivity extends AppCompatActivity {
             hideSplash();
         }
         // Red de seguridad: nunca dejar el splash eterno si la SPA no arranca.
-        progressHandler.removeCallbacks(splashFallback);
-        progressHandler.postDelayed(splashFallback, 15000);
+        uiHandler.removeCallbacks(splashFallback);
+        uiHandler.postDelayed(splashFallback, 15000);
     }
 
     private final Runnable splashFallback = this::hideSplash;
@@ -2527,7 +2533,7 @@ public class MainActivity extends AppCompatActivity {
                         // La lista hidrata tarde: reintentar acotado si aun no existe.
                         if (v != null && (v.contains("none") || v.contains("FERR")) && footTries < 3) {
                             footTries++;
-                            progressHandler.postDelayed(this::boostSidebarFooter, 1200);
+                            uiHandler.postDelayed(this::boostSidebarFooter, 1200);
                         } else if (v != null && (v.contains("ok") || v.contains("done"))) {
                             footTries = 0;
                         }
@@ -2542,8 +2548,8 @@ public class MainActivity extends AppCompatActivity {
     private final Runnable footbarTask = this::boostSidebarFooter;
 
     private void scheduleFootbar() {
-        progressHandler.removeCallbacks(footbarTask);
-        progressHandler.postDelayed(footbarTask, 220);
+        uiHandler.removeCallbacks(footbarTask);
+        uiHandler.postDelayed(footbarTask, 220);
     }
 
     private String basicAuth() {
@@ -4363,10 +4369,15 @@ public class MainActivity extends AppCompatActivity {
      * En pantalla completa ninguno (el chat manda).
      */
     private void refreshActionButtons() {
-        boolean panel = !fullscreen;
-        btnStart.setVisibility(panel && !serverOpen ? View.VISIBLE : View.GONE);
-        btnOpen.setVisibility(panel && serverOpen ? View.VISIBLE : View.GONE);
-        refreshUpdateBtn();
+        if (refreshActionButtonsPending) return;
+        refreshActionButtonsPending = true;
+        uiHandler.post(() -> {
+            refreshActionButtonsPending = false;
+            boolean panel = !fullscreen;
+            btnStart.setVisibility(panel && !serverOpen ? View.VISIBLE : View.GONE);
+            btnOpen.setVisibility(panel && serverOpen ? View.VISIBLE : View.GONE);
+            refreshUpdateBtn();
+        });
     }
 
     /** El boton Actualizar solo existe si hay update: si no, desaparece.
@@ -5320,7 +5331,7 @@ private void refreshAppUpdateBtn() {
                                 long s2 = elapsed / 1000;
                                 txtStatus.setText(T("Descargando: ", "Downloading: ") + down + "/" + tot + " MB (" + pct + "%)  "
                                         + String.format("%02d:%02d", s2 / 60, s2 % 60));
-                                progressHandler.postDelayed(this, 3000);
+                                uiHandler.postDelayed(this, 3000);
                                 return;
                             }
                         } catch (Exception ignored) { }
@@ -5402,15 +5413,15 @@ private void refreshAppUpdateBtn() {
                         return;
                     }
                 }
-                progressHandler.postDelayed(this, 3000);
+                uiHandler.postDelayed(this, 3000);
             }
         };
-        progressHandler.post(progressTick);
+        uiHandler.post(progressTick);
     }
 
     private void stopProgressPoll() {
         updating = false;
-        if (progressTick != null) progressHandler.removeCallbacks(progressTick);
+        if (progressTick != null) uiHandler.removeCallbacks(progressTick);
     }
 
     /** Cierre comun del update: para el poll, invalida cache y reinicia el
@@ -5483,10 +5494,29 @@ private void refreshAppUpdateBtn() {
                     "(function(){try{"
                     + "if(window.__ocTermShim)return 'ya';"
                     + "window.__ocTermShim=true;"
-                    + "function hasTerm(){var t=document.querySelector('[data-component=\"terminal\"]');if(!t)return false;var r=t.getBoundingClientRect();return r.width>0 && r.height>0 && t.offsetParent!==null;}"
-                    + "function fixTerm(){var _tries=0;function _fix(){var t=document.querySelector('[data-component=\"terminal\"]');if(!t){if(_tries++<50)setTimeout(_fix,50);return;}if(t.__ocFixed)return;var c=t.querySelector('canvas');if(!c){if(_tries++<50)setTimeout(_fix,50);return;}t.__ocFixed=true;t.style.setProperty('padding-left','0px','important');t.style.setProperty('padding-right','0px','important');Object.defineProperty(t,'clientWidth',{get:function(){return t.offsetWidth+17;},configurable:true});var origFill=CanvasRenderingContext2D.prototype.fillRect;CanvasRenderingContext2D.prototype.fillRect=function(x,y,w,h){var fs=this.fillStyle;if(typeof fs==='string'&&fs.indexOf('128, 128, 128')!==-1)return;return origFill.call(this,x,y,w,h);};var st=document.createElement('style');st.textContent='canvas{width:100% !important;}';document.head.appendChild(st);window.dispatchEvent(new Event('resize'));}setTimeout(_fix,100);}"
-                    + "function syncFab(){try{if(window.ocTerm)window.ocTerm.setFabVisible(!hasTerm());}catch(e){}fixTerm();}"
-                    + "var obs=new MutationObserver(syncFab);"
+                    + "function termEl(){return document.querySelector('[data-component=\"terminal\"]');}"
+                    + "function hasTerm(){var t=termEl();if(!t)return false;var r=t.getBoundingClientRect();return r.width>0 && r.height>0 && t.offsetParent!==null;}"
+                    + "var fixEl=null,fixTimer=null,fixTries=0,lastFab=null,syncTimer=null;"
+                    + "function applyFix(t){if(t.__ocFixed)return true;var c=t.querySelector('canvas');if(!c)return false;"
+                    + "t.__ocFixed=true;"
+                    + "t.style.setProperty('padding-left','0px','important');"
+                    + "t.style.setProperty('padding-right','0px','important');"
+                    + "Object.defineProperty(t,'clientWidth',{get:function(){return t.offsetWidth+17;},configurable:true});"
+                    + "var origFill=CanvasRenderingContext2D.prototype.fillRect;"
+                    + "CanvasRenderingContext2D.prototype.fillRect=function(x,y,w,h){var fs=this.fillStyle;if(typeof fs==='string'&&fs.indexOf('128, 128, 128')!==-1)return;return origFill.call(this,x,y,w,h);};"
+                    + "var st=document.createElement('style');st.textContent='canvas{width:100% !important;}';document.head.appendChild(st);"
+                    + "window.dispatchEvent(new Event('resize'));return true;}"
+                    + "function fixTerm(){var t=termEl();if(!t){fixEl=null;fixTries=0;return;}"
+                    + "if(t.__ocFixed)return;"
+                    + "if(t!==fixEl){fixEl=t;fixTries=0;}"
+                    + "if(applyFix(t))return;"
+                    + "if(fixTimer||fixTries>=50)return;"
+                    + "fixTimer=setTimeout(function(){fixTimer=null;fixTries++;fixTerm();},50);}"
+                    + "function syncFab(){var vis=!hasTerm();"
+                    + "if(vis!==lastFab){lastFab=vis;try{if(window.ocTerm)window.ocTerm.setFabVisible(vis);}catch(e){}}"
+                    + "fixTerm();}"
+                    + "function scheduleSync(){if(syncTimer)return;syncTimer=setTimeout(function(){syncTimer=null;syncFab();},100);}"
+                    + "var obs=new MutationObserver(scheduleSync);"
                     + "obs.observe(document.documentElement,{childList:true,subtree:true});"
                     + "syncFab();"
                     + "setInterval(syncFab,500);"
@@ -5748,8 +5778,8 @@ private void refreshAppUpdateBtn() {
             fitChipWidth();
             txtStatusChip.setVisibility(View.VISIBLE);
             txtStatusChip.animate().alpha(1f).setDuration(140).start();
-            chipHandler.removeCallbacks(hideStatusChip);
-            chipHandler.postDelayed(hideStatusChip, 2600);
+            uiHandler.removeCallbacks(hideStatusChip);
+            uiHandler.postDelayed(hideStatusChip, 2600);
         } catch (Exception e) {
             Log.d("OpenCode", "chip fallo: " + e);
         }
@@ -5856,6 +5886,12 @@ private void refreshAppUpdateBtn() {
 
     private void log(String m) {
         txtLog.append("\n" + m + "\n");
+        int lines = txtLog.getLineCount();
+        if (lines > MAX_LOG_LINES) {
+            String full = txtLog.getText().toString();
+            int idx = full.indexOf('\n', full.indexOf('\n') + 1);
+            if (idx > 0) txtLog.setText(full.substring(idx + 1));
+        }
     }
 
     private boolean isPortOpen() {
